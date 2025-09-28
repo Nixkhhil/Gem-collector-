@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Astro Collector — index.html</title>
+  <style>
+    :root{ --bg:#0b1020; --panel:#0f1724; --accent:#6ee7b7; --muted:#94a3b8; }
+    html,body{height:100%;margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:linear-gradient(180deg,#020311 0%, #061228 60%);} 
+    .wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+    .card{width:960px;max-width:100%;background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);border-radius:12px;padding:18px;box-shadow:0 8px 30px rgba(2,6,23,0.6);border:1px solid rgba(255,255,255,0.03);display:grid;grid-template-columns:1fr 340px;gap:16px}
+    canvas{width:100%;height:640px;background:linear-gradient(180deg,#051428,#011025);border-radius:8px;display:block}
+    .sidebar{background:linear-gradient(180deg,var(--panel), rgba(255,255,255,0.02));padding:12px;border-radius:8px;color:#e6eef8}
+    h1{margin:0;font-size:20px;color:var(--accent)}
+    p{margin:8px 0;color:var(--muted);font-size:13px}
+    .controls{display:flex;gap:8px;margin-top:12px}
+    button{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:#e6eef8;cursor:pointer}
+    .info{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+    .stat{display:flex;justify-content:space-between;padding:8px;background:rgba(255,255,255,0.02);border-radius:6px;font-weight:600}
+    footer{font-size:12px;color:var(--muted);margin-top:10px}
+    .hint{font-size:13px;color:var(--muted);margin-top:8px}
+    @media (max-width:880px){.card{grid-template-columns:1fr;}.sidebar{order:2}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div>
+        <h1>Astro Collector</h1>
+        <p>Move the ship to collect stars and avoid meteors. Survive as long as you can — score increases with each star collected and with time. Use ← → or A D (keyboard) or drag / tap on mobile.</p>
+
+        <canvas id="game" width="960" height="640" tabindex="0"></canvas>
+
+        <div style="display:flex;justify-content:space-between;margin-top:8px;align-items:center">
+          <div class="hint">Tip: pause with Space. High score is saved locally.</div>
+          <div style="display:flex;gap:8px">
+            <button id="restartBtn">Restart</button>
+            <button id="pauseBtn">Pause</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="sidebar">
+        <div class="info">
+          <div class="stat"><span>Score</span><span id="score">0</span></div>
+          <div class="stat"><span>High Score</span><span id="high">0</span></div>
+          <div class="stat"><span>Level</span><span id="level">1</span></div>
+          <div class="stat"><span>Ships</span><span id="lives">3</span></div>
+        </div>
+
+        <div style="margin-top:12px">
+          <h3 style="margin:0;color:#fff;font-size:14px">How to play</h3>
+          <p class="hint">Collect green stars to gain points. Avoid red meteors — they cost a life. Every 20 seconds the difficulty increases slightly (more meteors / faster).</p>
+        </div>
+        <footer>Built for your GitHub repo — single-file HTML. Modify freely.</footer>
+      </aside>
+    </div>
+  </div>
+
+<script>
+// Astro Collector — single-file game
+// Author: ChatGPT (example)
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // UI elements
+  const scoreEl = document.getElementById('score');
+  const highEl = document.getElementById('high');
+  const levelEl = document.getElementById('level');
+  const livesEl = document.getElementById('lives');
+  const restartBtn = document.getElementById('restartBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+
+  // Game state
+  let score = 0;
+  let high = Number(localStorage.getItem('astro_high')||0);
+  highEl.textContent = high;
+  let level = 1;
+  let lives = 3;
+  let running = true;
+  let lastTime = performance.now();
+  let spawnTimer = 0;
+  let difficultyTimer = 0;
+
+  // Player
+  const player = {
+    x: W/2, y: H - 80, w: 56, h: 28, speed: 420, vx:0
+  };
+
+  // Entities
+  const stars = []; // good
+  const meteors = []; // bad
+
+  // Input
+  const keys = {};
+  window.addEventListener('keydown', e=>{ keys[e.key]=true; if(e.key===' '){ togglePause(); e.preventDefault(); } });
+  window.addEventListener('keyup', e=>{ keys[e.key]=false; });
+
+  // Touch / mouse drag
+  let dragging = false;
+  canvas.addEventListener('pointerdown', e=>{ dragging=true; movePlayerTo(e); canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e=>{ if(dragging) movePlayerTo(e); });
+  canvas.addEventListener('pointerup', e=>{ dragging=false; try{canvas.releasePointerCapture(e.pointerId)}catch(e){} });
+
+  function movePlayerTo(e){
+    const rect=canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+    player.x = clamp(x, player.w/2, W - player.w/2);
+  }
+
+  restartBtn.addEventListener('click', ()=> resetGame());
+  pauseBtn.addEventListener('click', ()=> togglePause());
+
+  function togglePause(){ running = !running; pauseBtn.textContent = running? 'Pause':'Resume'; if(running){ lastTime = performance.now(); requestAnimationFrame(loop);} }
+
+  function resetGame(){ score=0; level=1; lives=3; stars.length=0; meteors.length=0; spawnTimer=0; difficultyTimer=0; player.x=W/2; running=true; pauseBtn.textContent='Pause'; updateUI(); lastTime=performance.now(); requestAnimationFrame(loop); }
+
+  function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+
+  function spawnStar(){
+    const s = { x: Math.random()*(W-40)+20, y: -20, r: 10, vy: 80 + Math.random()*60 + level*6 };
+    stars.push(s);
+  }
+  function spawnMeteor(){
+    const m = { x: Math.random()*(W-60)+30, y:-40, r: 18 + Math.random()*16, vy: 120 + Math.random()*80 + level*12, vx: (Math.random()-0.5)*60 };
+    meteors.push(m);
+  }
+
+  function update(dt){
+    // Input movement
+    let dir = 0;
+    if(keys['ArrowLeft'] || keys['a'] || keys['A']) dir -= 1;
+    if(keys['ArrowRight'] || keys['d'] || keys['D']) dir += 1;
+    player.vx = dir * player.speed;
+    player.x += player.vx * dt;
+    player.x = clamp(player.x, player.w/2, W - player.w/2);
+
+    // Spawning
+    spawnTimer += dt;
+    if(spawnTimer > 0.6){ spawnTimer = 0; if(Math.random()<0.7) spawnStar(); if(Math.random()<0.4) spawnMeteor(); }
+
+    // Difficulty increases over time
+    difficultyTimer += dt;
+    if(difficultyTimer > 20){ difficultyTimer=0; level++; }
+
+    // Update stars
+    for(let i=stars.length-1;i>=0;i--){ const s=stars[i]; s.y += s.vy*dt; if(s.y - s.r > H) stars.splice(i,1); else if(collideCircleRect(s.x,s.y,s.r, player.x-player.w/2, player.y-player.h/2, player.w, player.h)){ stars.splice(i,1); score += 10 + level*2; playBeep(440,0.06); } }
+    // Update meteors
+    for(let i=meteors.length-1;i>=0;i--){ const m=meteors[i]; m.x += m.vx*dt; m.y += m.vy*dt; if(m.y - m.r > H || m.x < -100 || m.x > W+100) meteors.splice(i,1); else if(collideCircleRect(m.x,m.y,m.r, player.x-player.w/2, player.y-player.h/2, player.w, player.h)){ meteors.splice(i,1); loseLife(); } }
+
+    // Score slowly increases with time
+    score += dt * (level*0.5);
+
+    // Update highscore
+    if(Math.floor(score) > high){ high = Math.floor(score); localStorage.setItem('astro_high', high); }
+
+    updateUI();
+  }
+
+  function loseLife(){ lives--; playBeep(120,0.12); if(lives<=0){ running=false; playGameOver(); } }
+
+  function updateUI(){ scoreEl.textContent = Math.floor(score);
+    highEl.textContent = high; levelEl.textContent = level; livesEl.textContent = lives; }
+
+  function collideCircleRect(cx,cy,cr, rx,ry,rw,rh){
+    const closestX = clamp(cx, rx, rx+rw);
+    const closestY = clamp(cy, ry, ry+rh);
+    const dx = cx - closestX, dy = cy - closestY;
+    return (dx*dx + dy*dy) <= (cr*cr);
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    drawBackground();
+    for(const s of stars){ drawStar(s.x,s.y,s.r); }
+    for(const m of meteors){ drawMeteor(m.x,m.y,m.r); }
+    drawPlayer(player.x, player.y);
+
+    if(!running){ drawOverlay(); }
+  }
+
+  function drawBackground(){
+    for(let i=0;i<60;i++){
+      const x = (i*47) % W; const y = (i*29+ (performance.now()/40))%H; ctx.fillStyle='rgba(255,255,255,0.03)'; ctx.fillRect(x, y, 2,2);
+    }
+  }
+
+  function drawPlayer(x,y){
+    ctx.save(); ctx.translate(x,y);
+    ctx.beginPath(); ctx.moveTo(-player.w/2, player.h/2); ctx.lineTo(player.w/2, player.h/2); ctx.lineTo(0,-player.h); ctx.closePath();
+    const g = ctx.createLinearGradient(0,-player.h,0,player.h/2); g.addColorStop(0,'#6ee7b7'); g.addColorStop(1,'#0ea5a4');
+    ctx.fillStyle = g; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0,-4,10,6,0,0,Math.PI*2); ctx.fillStyle='rgba(255,255,255,0.2)'; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawStar(x,y,r){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); for(let i=0;i<5;i++){ ctx.lineTo(Math.cos((18+i*72)/180*Math.PI)*r, -Math.sin((18+i*72)/180*Math.PI)*r); ctx.lineTo(Math.cos((54+i*72)/180*Math.PI)*r*0.45, -Math.sin((54+i*72)/180*Math.PI)*r*0.45); } ctx.closePath(); ctx.fillStyle='rgba(110,231,183,0.95)'; ctx.fill(); ctx.restore(); }
+
+  function drawMeteor(x,y,r){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fillStyle='rgba(255,155,120,0.95)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(-r*1.2, -r*0.4); ctx.lineTo(-r*3, -r*1.6); ctx.lineTo(-r*2, -r*1.2); ctx.closePath(); ctx.fillStyle='rgba(255,120,90,0.06)'; ctx.fill(); ctx.restore(); }
+
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  function playBeep(freq,dur){ try{ const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.type='sine'; o.frequency.value = freq; g.gain.value = 0.02; o.connect(g); g.connect(audioCtx.destination); o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur); o.stop(audioCtx.currentTime + dur); }catch(e){} }
+  function playGameOver(){ playBeep(360,0.12); setTimeout(()=>playBeep(220,0.22),140); }
+
+  function loop(now){ if(!running){ draw(); return; } const dt = Math.min(0.03,(now - lastTime)/1000); lastTime = now; update(dt); draw(); requestAnimationFrame(loop); }
+
+  updateUI(); requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
